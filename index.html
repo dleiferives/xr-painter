@@ -118,6 +118,8 @@
 					const painter = this.userData.painter;
 					strokes.push( { painter, start: painter.mesh.geometry.drawRange.count } );
 					painter.moveTo( cursor );
+					this.userData.smoothed = cursor.clone(); // stroke follows a smoothed copy of the hand
+					this.userData.inputSource?.gamepad?.hapticActuators?.[ 0 ]?.pulse( 0.3, 20 );
 
 					this.userData.isSelecting = true;
 
@@ -586,8 +588,22 @@
 
 				if ( userData.isSelecting === true ) {
 
-					painter.lineTo( cursor );
-					painter.update();
+					// smoothing: move halfway toward the hand each frame, and skip tiny steps
+					const smoothed = userData.smoothed.lerp( cursor, 0.5 );
+					if ( smoothed.distanceTo( userData.lastPoint ?? cursor ) > 0.002 * brush.size || ! userData.lastPoint ) {
+
+						// pressure: a light trigger pull paints thinner (mouse / no gamepad = full size)
+						const pressure = gamepad?.buttons[ 0 ]?.value ?? 1;
+						painter.setSize( brush.size * ( 0.25 + 0.75 * pressure ) );
+						painter.lineTo( smoothed );
+						painter.update();
+						userData.lastPoint = smoothed.clone();
+
+					}
+
+				} else {
+
+					userData.lastPoint = null;
 
 				}
 
