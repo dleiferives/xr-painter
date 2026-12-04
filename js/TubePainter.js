@@ -1,4 +1,4 @@
-// Vendored from three.js r187 examples/jsm/misc/TubePainter.js (MIT). Modified: added rewind().
+// Vendored from three.js r187 examples/jsm/misc/TubePainter.js (MIT). Modified: added rewind() and brush shapes (SHAPES, setShape).
 import {
 	BufferAttribute,
 	BufferGeometry,
@@ -55,22 +55,16 @@ function TubePainter() {
 
 	//
 
+	let shape = 'circle'; // shape chosen for the next stroke
+	let strokeShape = 'circle'; // shape of the stroke being drawn
+	let width = 1, height = 1; // stretch the shape sideways / up-down
+	let twist = 0, twistAngle = 0; // twist: turns per metre of stroke
+	const twistMatrix = new Matrix4();
+
 	function getPoints( size ) {
 
-		const PI2 = Math.PI * 2;
-
-		const sides = 15;
-		const array = [];
 		const radius = 0.01 * size;
-
-		for ( let i = 0; i < sides; i ++ ) {
-
-			const angle = ( i / sides ) * PI2;
-			array.push( new Vector3( Math.sin( angle ) * radius, Math.cos( angle ) * radius, 0 ) );
-
-		}
-
-		return array;
+		return SHAPES[ strokeShape ].map( ( [ x, y ] ) => new Vector3( x * radius * width, y * radius * height, 0 ) );
 
 	}
 
@@ -90,6 +84,8 @@ function TubePainter() {
 	let size2 = 1;
 
 	function addCap( position, matrix, isEndCap, capSize ) {
+
+		if ( strokeShape !== 'circle' ) return; // round caps only suit the circle
 
 		let count = geometry.drawRange.count;
 
@@ -217,7 +213,7 @@ function TubePainter() {
 
 	function updateEndCap( position, matrix, capSize ) {
 
-		if ( endCapStartIndex === null ) return;
+		if ( endCapStartIndex === null || strokeShape !== 'circle' ) return;
 
 		const points = getPoints( capSize );
 		const sides = points.length;
@@ -460,6 +456,8 @@ function TubePainter() {
 	function moveTo( position ) {
 
 		point2.copy( position );
+		strokeShape = shape;
+		twistAngle = 0;
 
 		lastNormal.set( 0, 1, 0 );
 
@@ -483,6 +481,8 @@ function TubePainter() {
 		direction.normalize();
 
 		calculateRMF();
+		twistAngle += length * twist * Math.PI * 2;
+		matrix1.multiply( twistMatrix.makeRotationZ( twistAngle ) );
 
 		if ( isFirstSegment === true ) {
 
@@ -614,9 +614,25 @@ function TubePainter() {
 		 * @name TubePainter#update
 		 */
 		update: update,
-		rewind: rewind
+		rewind: rewind,
+		setShape: ( value ) => { shape = value; },
+		setDeform: ( w, h, t ) => { width = w; height = h; twist = t; }
 	};
 
 }
 
-export { TubePainter };
+// Brush cross-sections (unit 2D outlines). Added for this project.
+const SHAPES = {
+	circle: Array.from( { length: 15 }, ( _, i ) => [ Math.sin( i / 15 * Math.PI * 2 ), Math.cos( i / 15 * Math.PI * 2 ) ] ),
+	square: [ [ 1, 1 ], [ - 1, 1 ], [ - 1, - 1 ], [ 1, - 1 ] ],
+	ribbon: [ [ 2, 0.15 ], [ - 2, 0.15 ], [ - 2, - 0.15 ], [ 2, - 0.15 ] ],
+	triangle: [ [ 0, 1.2 ], [ - 1.04, - 0.6 ], [ 1.04, - 0.6 ] ],
+	star: Array.from( { length: 10 }, ( _, i ) => {
+
+		const a = i / 10 * Math.PI * 2, r = i % 2 ? 0.5 : 1.3;
+		return [ Math.sin( a ) * r, Math.cos( a ) * r ];
+
+	} )
+};
+
+export { TubePainter, SHAPES };

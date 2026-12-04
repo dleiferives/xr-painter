@@ -1,21 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
 	<head>
-		<title>Moonlit Studio</title>
+		<title>three.js xr - paint</title>
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-		<style>
-			body { margin: 0; background: #0b1020; color: #e8e6f0; font-family: system-ui, sans-serif; overflow: hidden; }
-			#info { position: absolute; top: 0; left: 0; right: 0; padding: 10px 16px; font-size: 14px; line-height: 1.4; text-align: center; pointer-events: none; text-shadow: 0 1px 2px #000; }
-			#info b { font-size: 16px; }
-		</style>
+		<meta property="og:title" content="three.js xr - paint">
+		<meta property="og:type" content="website">
+		<meta property="og:url" content="https://threejs.org/examples/webxr_xr_paint.html">
+		<meta property="og:image" content="https://threejs.org/examples/screenshots/webxr_xr_paint.jpg">
+		<style>body { margin: 0; background: #222; color: #ddd; font-family: sans-serif; } #info { position: absolute; top: 10px; width: 100%; text-align: center; } #ui label { margin: 0 6px; }</style>
 	</head>
 	<body>
 
 		<div id="info">
-			<b>Moonlit Studio: a mini Tilt Brush</b><br>
-			Drag on the easel to paint, drag elsewhere to look around. Click a pot for colour, an icon for a brush.<br>
-			Keys: 1 tube, 2 spray, 3 launcher, [ ] size, Z undo, C clear
+			<b>Shape Painter</b>: adapted from the three.js xr - paint example<br>
+			Quest: the left hand holds the palette. Point the right hand at a slider or shape and pull the trigger (drag to adjust), then hold the trigger in the air to paint. Grip + move up/down: size.<br>
+			<span id="ui"></span>
 		</div>
 
 		<script type="importmap">
@@ -29,31 +29,34 @@
 
 		<script type="module">
 
-			// Adapted from the three.js example webxr_xr_paint.html (MIT).
-
 			import * as THREE from 'three';
 			import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+			import { TubePainter, SHAPES } from './js/TubePainter.js';
 			import { VRButton } from 'three/addons/webxr/VRButton.js';
-			import { makeTubeBrush, makeSprayBrush, makeLauncherBrush } from './js/brushes.js';
 
-			let camera, scene, renderer, controls;
+			let camera, scene, renderer;
 			let controller1, controller2;
 
-			const state = { color: new THREE.Color( 0xe94b3c ), size: 1, brush: 'tube' };
-			const BRUSH_NAMES = { tube: 'Tube', spray: 'Spray', launch: 'Paint-ball launcher' };
-
 			const cursor = new THREE.Vector3();
+			const color = new THREE.Color();
 			const raycaster = new THREE.Raycaster();
-			const pickables = [];
-			const stickTargets = [];
-			const strokes = []; // undo stack: { brush, start }
-			const brushSets = []; // one set of brushes per hand
-			const allBrushes = [];
-			const tipGeometries = {};
-			let tipMaterial, boardLabel, easelSurface;
-			let lastTime = 0;
+			let palette, painters;
 
-			const desktopView = { pos: new THREE.Vector3( 0, 1.6, 1.2 ), target: new THREE.Vector3( 0, 1.25, - 1.2 ) };
+			// brush settings, each driven by a slider (on the palette in VR, in the page on desktop)
+			const brush = { hue: 0, sat: 1, light: 0.5, width: 1, height: 1, twist: 0, shape: 'circle' };
+			const hsl = ( h, s, l ) => `hsl(${ h * 360 }, ${ s * 100 }%, ${ l * 100 }%)`;
+			const SLIDERS = [
+				{ key: 'hue', min: 0, max: 1, paint: ( t ) => hsl( t, brush.sat, brush.light ) },
+				{ key: 'sat', min: 0, max: 1, paint: ( t ) => hsl( brush.hue, t, brush.light ) },
+				{ key: 'light', min: 0.05, max: 0.95, paint: ( t ) => hsl( brush.hue, brush.sat, t ) },
+				{ key: 'width', min: 0.2, max: 5, paint: ( t ) => hsl( 0, 0, 0.2 + t * 0.4 ) },
+				{ key: 'height', min: 0.2, max: 5, paint: ( t ) => hsl( 0, 0, 0.2 + t * 0.4 ) },
+				{ key: 'twist', min: - 3, max: 3, paint: ( t ) => hsl( 0, 0, 0.2 + Math.abs( t - 0.5 ) * 0.8 ) }
+			];
+
+			let controls;
+
+			init();
 
 			function init() {
 
@@ -61,11 +64,33 @@
 				document.body.appendChild( container );
 
 				scene = new THREE.Scene();
-				scene.background = new THREE.Color( 0x0b1020 );
-				scene.fog = new THREE.Fog( 0x0b1020, 6, 14 );
+				scene.background = new THREE.Color( 0x222222 );
 
 				camera = new THREE.PerspectiveCamera( 50, window.innerWidth / window.innerHeight, 0.01, 50 );
-				camera.position.copy( desktopView.pos );
+				camera.position.set( 0, 1.6, 3 );
+
+				controls = new OrbitControls( camera, container );
+				controls.target.set( 0, 1.6, 0 );
+				controls.update();
+
+				const grid = new THREE.GridHelper( 4, 1, 0x111111, 0x111111 );
+				scene.add( grid );
+
+				scene.add( new THREE.HemisphereLight( 0x888877, 0x777788, 3 ) );
+
+				const light = new THREE.DirectionalLight( 0xffffff, 1.5 );
+				light.position.set( 0, 4, 0 );
+				scene.add( light );
+
+				//
+
+				const painter1 = new TubePainter();
+				scene.add( painter1.mesh );
+
+				const painter2 = new TubePainter();
+				scene.add( painter2.mesh );
+
+				//
 
 				renderer = new THREE.WebGLRenderer( { antialias: true } );
 				renderer.setPixelRatio( window.devicePixelRatio );
@@ -74,57 +99,37 @@
 				renderer.xr.enabled = true;
 				container.appendChild( renderer.domElement );
 
-				controls = new OrbitControls( camera, container );
-				controls.target.copy( desktopView.target );
-				controls.update();
-
 				document.body.appendChild( VRButton.createButton( renderer ) );
 
-				buildStudio();
-
-				// brushes: one set per hand (the mouse uses set 0)
-				for ( let h = 0; h < 2; h ++ ) {
-
-					const set = {
-						tube: makeTubeBrush( scene, state ),
-						spray: makeSprayBrush( scene, state ),
-						launch: makeLauncherBrush( scene, state, stickTargets )
-					};
-					brushSets.push( set );
-					allBrushes.push( set.tube, set.spray, set.launch );
-
-				}
-
-				// controllers (from the original example)
+				// controllers
 
 				function onSelectStart() {
 
-					const ud = this.userData;
 					this.updateMatrixWorld( true );
 
-					raycaster.setFromXRController( this );
-					raycaster.far = 1.5;
-					const hit = raycaster.intersectObjects( pickables, false )[ 0 ];
+					const hit = pickPalette( this );
 					if ( hit ) {
 
-						hit.object.userData.onPick();
-						ud.inputSource?.gamepad?.hapticActuators?.[ 0 ]?.pulse( 0.5, 40 );
+						hit.object.userData.pick( hit.uv );
+						this.userData.picking = hit.object;
 						return;
 
 					}
 
-					ud.strokeBrush = brushSets[ ud.hand ][ state.brush ];
-					ud.strokeStart = ud.strokeBrush.getCount();
-					ud.strokeBrush.begin( getControllerSrc( this, ud.src ) );
-					ud.isSelecting = true;
+					const pivot = this.getObjectByName( 'pivot' );
+					cursor.setFromMatrixPosition( pivot.matrixWorld );
+
+					const painter = this.userData.painter;
+					painter.moveTo( cursor );
+
+					this.userData.isSelecting = true;
 
 				}
 
 				function onSelectEnd() {
 
-					const ud = this.userData;
-					if ( ud.isSelecting ) finishStroke( ud.strokeBrush, ud.strokeStart );
-					ud.isSelecting = false;
+					this.userData.isSelecting = false;
+					this.userData.picking = null;
 
 				}
 
@@ -132,7 +137,9 @@
 
 					this.userData.isSqueezing = true;
 					this.userData.positionAtSqueezeStart = this.position.y;
-					this.userData.scaleAtSqueezeStart = state.size;
+			
+					const pivot = this.getObjectByName( 'pivot' );
+					this.userData.scaleAtSqueezeStart = pivot.scale.z; // z holds the brush size
 
 				}
 
@@ -142,443 +149,157 @@
 
 				}
 
-				const tipGroup = new THREE.Group();
-				const pivot = new THREE.Mesh( tipGeometries.tube, tipMaterial );
+				controller1 = renderer.xr.getController( 0 );
+				controller1.addEventListener( 'selectstart', onSelectStart );
+				controller1.addEventListener( 'selectend', onSelectEnd );
+				controller1.addEventListener( 'squeezestart', onSqueezeStart );
+				controller1.addEventListener( 'squeezeend', onSqueezeEnd );
+				controller1.userData.painter = painter1;
+				scene.add( controller1 );
+
+				controller2 = renderer.xr.getController( 1 );
+				controller2.addEventListener( 'selectstart', onSelectStart );
+				controller2.addEventListener( 'selectend', onSelectEnd );
+				controller2.addEventListener( 'squeezestart', onSqueezeStart );
+				controller2.addEventListener( 'squeezeend', onSqueezeEnd );
+				controller2.userData.painter = painter2;
+				scene.add( controller2 );
+
+				//
+
+				const pivot = new THREE.Mesh( new THREE.IcosahedronGeometry( 0.01, 3 ) );
 				pivot.name = 'pivot';
 				pivot.position.z = - 0.05;
-				tipGroup.add( pivot );
 
-				const pointer = new THREE.Line(
-					new THREE.BufferGeometry().setFromPoints( [ new THREE.Vector3( 0, 0, 0 ), new THREE.Vector3( 0, 0, - 1.5 ) ] ),
-					new THREE.LineBasicMaterial( { color: 0xffffff, transparent: true, opacity: 0.35 } )
-				);
-				tipGroup.add( pointer );
+				const group = new THREE.Group();
+				group.add( pivot );
 
-				controller1 = renderer.xr.getController( 0 );
-				controller2 = renderer.xr.getController( 1 );
+				const ray = new THREE.Line( new THREE.BufferGeometry().setFromPoints( [ new THREE.Vector3(), new THREE.Vector3( 0, 0, - 0.5 ) ] ) );
+				group.add( ray );
 
-				[ controller1, controller2 ].forEach( ( c, h ) => {
+				controller1.add( group.clone() );
+				controller2.add( group.clone() );
 
-					c.addEventListener( 'selectstart', onSelectStart );
-					c.addEventListener( 'selectend', onSelectEnd );
-					c.addEventListener( 'squeezestart', onSqueezeStart );
-					c.addEventListener( 'squeezeend', onSqueezeEnd );
-					c.addEventListener( 'connected', ( e ) => { c.userData.inputSource = e.data; } );
-					c.addEventListener( 'disconnected', () => { c.userData.inputSource = null; } );
-					c.userData.hand = h;
-					c.userData.src = { tip: new THREE.Vector3(), origin: new THREE.Vector3(), dir: new THREE.Vector3() };
-					c.add( tipGroup.clone() );
-					scene.add( c );
+				painters = [ painter1, painter2 ];
+				buildPalette();
+				controller2.add( palette );
+				[ controller1, controller2 ].forEach( ( c ) => c.addEventListener( 'connected', ( e ) => {
 
-				} );
+					if ( e.data.handedness === 'left' ) c.add( palette ); // palette goes on the left hand
 
-				// leaving VR: release stuck input, stop flying balls, restore desktop view
-				renderer.xr.addEventListener( 'sessionend', () => {
+				} ) );
 
-					[ controller1, controller2 ].forEach( ( c ) => {
+				// desktop: the same settings as HTML sliders
+				const ui = document.getElementById( 'ui' );
+				SLIDERS.forEach( ( { key, min, max } ) => {
 
-						if ( c.userData.isSelecting ) finishStroke( c.userData.strokeBrush, c.userData.strokeStart );
-						c.userData.isSelecting = false;
-						c.userData.isSqueezing = false;
-
-					} );
-					brushSets.forEach( ( s ) => s.launch.dropFlying() );
-					camera.position.copy( desktopView.pos );
-					controls.target.copy( desktopView.target );
-					controls.update();
+					ui.insertAdjacentHTML( 'beforeend', `<label>${ key } <input type="range" id="${ key }" min="${ min }" max="${ max }" step="0.01" value="${ brush[ key ] }"></label>` );
+					document.getElementById( key ).oninput = ( e ) => setBrush( key, Number( e.target.value ) );
 
 				} );
+				ui.insertAdjacentHTML( 'beforeend', `<label>shape <select id="shape">${ Object.keys( SHAPES ).map( ( n ) => `<option>${ n }</option>` ).join( '' ) }</select></label>` );
+				document.getElementById( 'shape' ).onchange = ( e ) => setBrush( 'shape', e.target.value );
 
-				setupDesktopInput();
-				setBrush( 'tube' );
+				setBrush( 'hue', 0 );
+
+				//
 
 				window.addEventListener( 'resize', onWindowResize );
 
 			}
 
-			// ---------- scene ----------
+			// palette: six sliders and a row of brush shapes
+			function buildPalette() {
 
-			function buildStudio() {
+				palette = new THREE.Group();
+				palette.position.set( 0, 0.06, - 0.05 );
+				palette.rotation.x = - 0.8;
 
-				scene.add( new THREE.HemisphereLight( 0x9fb4ff, 0x302830, 1.6 ) );
+				SLIDERS.forEach( ( slider, i ) => {
 
-				const moon = new THREE.DirectionalLight( 0xcfd8ff, 1.5 );
-				moon.position.set( - 2, 4, 2 );
-				scene.add( moon );
+					const canvas = document.createElement( 'canvas' );
+					canvas.width = 256;
+					canvas.height = 32;
+					const texture = new THREE.CanvasTexture( canvas );
+					texture.colorSpace = THREE.SRGBColorSpace;
+					slider.redraw = () => {
 
-				const lamp = new THREE.PointLight( 0xffc27a, 6, 6 );
-				lamp.position.set( 1.2, 2.3, - 0.8 );
-				scene.add( lamp );
+						const ctx = canvas.getContext( '2d' );
+						for ( let x = 0; x < 256; x ++ ) {
 
-				const lampBulb = new THREE.Mesh( new THREE.SphereGeometry( 0.06, 16, 12 ), new THREE.MeshBasicMaterial( { color: 0xffd9a0 } ) );
-				lampBulb.position.copy( lamp.position );
-				scene.add( lampBulb );
+							ctx.fillStyle = slider.paint( x / 255 );
+							ctx.fillRect( x, 0, 1, 32 );
 
-				// floor and walls (paint-balls stick to these)
-				const floor = new THREE.Mesh( new THREE.PlaneGeometry( 8, 8 ), new THREE.MeshLambertMaterial( { color: 0x4a3a30 } ) );
-				floor.rotation.x = - Math.PI / 2;
-				scene.add( floor );
-				stickTargets.push( floor );
+						}
 
-				const wallMat = new THREE.MeshLambertMaterial( { color: 0x2b3350 } );
-				[ [ 0, 1.5, - 3, 0 ], [ - 3, 1.5, 0, Math.PI / 2 ], [ 3, 1.5, 0, - Math.PI / 2 ], [ 0, 1.5, 3, Math.PI ] ].forEach( ( [ x, y, z, ry ] ) => {
+						ctx.fillStyle = brush.light > 0.6 && i < 3 ? '#000' : '#fff';
+						ctx.font = 'bold 20px sans-serif';
+						ctx.fillText( slider.key, 6, 23 );
+						texture.needsUpdate = true;
 
-					const wall = new THREE.Mesh( new THREE.PlaneGeometry( 6, 3 ), wallMat );
-					wall.position.set( x, y, z );
-					wall.rotation.y = ry;
-					scene.add( wall );
-					stickTargets.push( wall );
+					};
 
-				} );
+					const bar = new THREE.Mesh( new THREE.PlaneGeometry( 0.12, 0.015 ), new THREE.MeshBasicMaterial( { map: texture } ) );
+					bar.position.y = 0.06 - i * 0.02;
+					bar.userData.pick = ( uv ) => setBrush( slider.key, slider.min + uv.x * ( slider.max - slider.min ) );
+					palette.add( bar );
 
-				// easel with a blank canvas (desktop mouse paints on this)
-				const wood = new THREE.MeshLambertMaterial( { color: 0x8a5a35 } );
-				const easel = new THREE.Group();
-				easel.position.set( 0, 0, - 1.6 );
-				[ - 0.5, 0.5 ].forEach( ( x ) => {
-
-					const leg = new THREE.Mesh( new THREE.BoxGeometry( 0.05, 1.9, 0.05 ), wood );
-					leg.position.set( x, 0.95, 0 );
-					easel.add( leg );
-
-				} );
-				const ledge = new THREE.Mesh( new THREE.BoxGeometry( 1.3, 0.05, 0.12 ), wood );
-				ledge.position.set( 0, 0.93, 0.05 );
-				easel.add( ledge );
-				easelSurface = new THREE.Mesh( new THREE.PlaneGeometry( 1.2, 0.9 ), new THREE.MeshLambertMaterial( { color: 0xf4efe4 } ) );
-				easelSurface.position.set( 0, 1.4, 0.04 );
-				easel.add( easelSurface );
-				scene.add( easel );
-				stickTargets.push( easelSurface, ledge );
-
-				// palette table on the right
-				const table = new THREE.Group();
-				table.position.set( 0.55, 0, - 0.45 );
-				table.rotation.y = - 0.35;
-				const top = new THREE.Mesh( new THREE.BoxGeometry( 0.7, 0.04, 0.36 ), wood );
-				top.position.y = 0.84;
-				table.add( top );
-				const leg = new THREE.Mesh( new THREE.CylinderGeometry( 0.03, 0.05, 0.82, 12 ), wood );
-				leg.position.y = 0.41;
-				table.add( leg );
-				scene.add( table );
-				stickTargets.push( top );
-
-				// row 1: six paint pots
-				const colors = [ 0xe94b3c, 0xf5a623, 0xf8e71c, 0x4caf50, 0x2f80ed, 0xb04be9 ];
-				colors.forEach( ( hex, i ) => {
-
-					const pot = new THREE.Mesh( new THREE.SphereGeometry( 0.035, 24, 16 ), new THREE.MeshStandardMaterial( { color: hex, roughness: 0.3, emissive: hex, emissiveIntensity: 0 } ) );
-					pot.position.set( - 0.27 + i * 0.108, 0.9, - 0.08 );
-					pot.userData.kind = 'pot';
-					pot.userData.onPick = () => setColor( hex, pot );
-					table.add( pot );
-					pickables.push( pot );
+					slider.marker = new THREE.Mesh( new THREE.PlaneGeometry( 0.002, 0.019 ), new THREE.MeshBasicMaterial( { color: 0xffffff } ) );
+					slider.marker.position.z = 0.001;
+					bar.add( slider.marker );
 
 				} );
 
-				// row 2: three brush icons + undo / clear buttons
-				const iconMat = () => new THREE.MeshStandardMaterial( { color: 0xdddddd, roughness: 0.5, emissive: 0xffffff, emissiveIntensity: 0 } );
-				const icons = {
-					tube: new THREE.Mesh( new THREE.CapsuleGeometry( 0.018, 0.04, 4, 12 ), iconMat() ),
-					spray: new THREE.Mesh( new THREE.BoxGeometry( 0.045, 0.045, 0.045 ), iconMat() ),
-					launch: new THREE.Mesh( new THREE.ConeGeometry( 0.03, 0.06, 16 ), iconMat() )
-				};
-				icons.tube.rotation.z = Math.PI / 2;
-				icons.spray.rotation.set( 0.5, 0.6, 0 );
-				Object.entries( icons ).forEach( ( [ name, mesh ], i ) => {
+				Object.entries( SHAPES ).forEach( ( [ name, points ], i, all ) => {
 
-					mesh.position.set( - 0.27 + i * 0.1, 0.9, 0.08 );
-					mesh.userData.kind = 'brush';
-					mesh.userData.brush = name;
-					mesh.userData.onPick = () => setBrush( name );
-					table.add( mesh );
-					pickables.push( mesh );
-
-					const label = makeLabel( [ BRUSH_NAMES[ name ].split( ' ' )[ 0 ] ], 0.09, 0.03, { font: 220, bg: null } );
-					label.position.set( mesh.position.x, 0.865, 0.15 );
-					label.rotation.x = - Math.PI / 2;
-					table.add( label );
-
-				} );
-
-				[ [ 'UNDO', 0xd0a040, undo ], [ 'CLEAR', 0xc04040, clear ] ].forEach( ( [ text, hex, fn ], i ) => {
-
-					const btn = new THREE.Mesh( new THREE.BoxGeometry( 0.09, 0.03, 0.07 ), new THREE.MeshStandardMaterial( { color: hex, roughness: 0.6, emissive: hex, emissiveIntensity: 0 } ) );
-					btn.position.set( 0.08 + i * 0.12, 0.875, 0.08 );
-					btn.userData.onPick = () => { fn(); flash( btn ); };
-					table.add( btn );
-					pickables.push( btn );
-
-					const face = makeLabel( [ text ], 0.08, 0.03, { font: 230, bg: null, color: '#1a1a1a' } );
-					face.position.set( 0, 0.016, 0 );
-					face.rotation.x = - Math.PI / 2;
-					btn.add( face );
-
-				} );
-
-				// sculpture on a pedestal (decor + something to splat)
-				const pedestal = new THREE.Mesh( new THREE.CylinderGeometry( 0.22, 0.25, 1.0, 24 ), new THREE.MeshLambertMaterial( { color: 0xd9d4cc } ) );
-				pedestal.position.set( 1.5, 0.5, - 2.1 );
-				scene.add( pedestal );
-				stickTargets.push( pedestal );
-				const knot = new THREE.Mesh( new THREE.TorusKnotGeometry( 0.14, 0.045, 128, 16 ), new THREE.MeshStandardMaterial( { color: 0xc0c8ff, metalness: 0.6, roughness: 0.25 } ) );
-				knot.name = 'knot';
-				knot.position.set( 1.5, 1.25, - 2.1 );
-				scene.add( knot );
-
-				// title and instruction board (readable inside VR)
-				const title = makeLabel( [ 'Moonlit Studio' ], 1.2, 0.2, { font: 110, bg: null, color: '#ffe7b0' } );
-				title.position.set( 0, 2.1, - 1.58 );
-				scene.add( title );
-
-				boardLabel = makeLabel( [], 0.9, 0.75, { font: 40 } );
-				boardLabel.position.set( - 1.05, 1.45, - 1.25 );
-				boardLabel.rotation.y = 0.75;
-				scene.add( boardLabel );
-
-				// controller tips: shape shows the active brush, colour shows the paint
-				tipMaterial = new THREE.MeshStandardMaterial( { color: state.color, emissive: state.color, emissiveIntensity: 0.4 } );
-				tipGeometries.tube = new THREE.IcosahedronGeometry( 0.01, 3 );
-				tipGeometries.spray = new THREE.BoxGeometry( 0.016, 0.016, 0.016 );
-				tipGeometries.launch = new THREE.ConeGeometry( 0.01, 0.025, 12 ).rotateX( - Math.PI / 2 );
-
-			}
-
-			// canvas-texture text panel
-			function makeLabel( lines, w, h, opts = {} ) {
-
-				const font = opts.font ?? 48;
-				const canvas = document.createElement( 'canvas' );
-				canvas.width = 1024;
-				canvas.height = Math.round( 1024 * h / w );
-				const texture = new THREE.CanvasTexture( canvas );
-				texture.colorSpace = THREE.SRGBColorSpace;
-				texture.anisotropy = 4;
-				const mesh = new THREE.Mesh( new THREE.PlaneGeometry( w, h ), new THREE.MeshBasicMaterial( { map: texture, transparent: true } ) );
-
-				mesh.userData.draw = ( newLines ) => {
-
-					const ctx = canvas.getContext( '2d' );
-					ctx.clearRect( 0, 0, canvas.width, canvas.height );
-					if ( opts.bg !== null ) {
-
-						ctx.fillStyle = opts.bg ?? 'rgba(15,18,35,0.88)';
-						ctx.fillRect( 0, 0, canvas.width, canvas.height );
-						ctx.strokeStyle = '#ffd38a';
-						ctx.lineWidth = 6;
-						ctx.strokeRect( 3, 3, canvas.width - 6, canvas.height - 6 );
-
-					}
-
-					ctx.fillStyle = opts.color ?? '#f2f0ff';
-					ctx.textBaseline = 'middle';
-					const single = newLines.length === 1;
-					ctx.textAlign = single ? 'center' : 'left';
-					newLines.forEach( ( line, i ) => {
-
-						const bold = line.startsWith( '#' );
-						ctx.font = `${ bold ? 'bold ' : '' }${ font }px system-ui, sans-serif`;
-						const text = bold ? line.slice( 1 ) : line;
-						if ( single ) ctx.fillText( text, canvas.width / 2, canvas.height / 2 );
-						else ctx.fillText( text, 40, 60 + i * font * 1.35 );
-
-					} );
-					texture.needsUpdate = true;
-
-				};
-
-				mesh.userData.draw( lines );
-				return mesh;
-
-			}
-
-			let boardKey = '';
-			function updateBoard() {
-
-				const key = state.brush + state.size.toFixed( 1 );
-				if ( key === boardKey ) return;
-				boardKey = key;
-				boardLabel.userData.draw( [
-					'#How to paint (Quest)',
-					'Trigger: paint with the brush',
-					'Point + trigger at the table: pick',
-					'   a colour, brush, UNDO or CLEAR',
-					'Thumbstick up/down: brush size',
-					'Grip + move hand up/down: size',
-					'',
-					`#Brush: ${ BRUSH_NAMES[ state.brush ] }`,
-					`#Size: ${ state.size.toFixed( 1 ) }`
-				] );
-
-			}
-
-			// ---------- actions ----------
-
-			function setColor( hex, pot ) {
-
-				state.color.setHex( hex );
-				tipMaterial.color.setHex( hex );
-				tipMaterial.emissive.setHex( hex );
-				pickables.filter( ( p ) => p.userData.kind === 'pot' ).forEach( ( p ) => {
-
-					const on = p === pot;
-					p.scale.setScalar( on ? 1.35 : 1 );
-					p.material.emissiveIntensity = on ? 0.5 : 0;
+					const outline = new THREE.Shape( points.map( ( [ x, y ] ) => new THREE.Vector2( x * 0.006, y * 0.006 ) ) );
+					const button = new THREE.Mesh( new THREE.ShapeGeometry( outline ), new THREE.MeshBasicMaterial() );
+					button.position.set( ( i - ( all.length - 1 ) / 2 ) * 0.025, - 0.07, 0 );
+					button.userData.shape = name;
+					button.userData.pick = () => setBrush( 'shape', name );
+					palette.add( button );
 
 				} );
 
 			}
 
-			function setBrush( name ) {
+			function pickPalette( controller ) {
 
-				state.brush = name;
-				pickables.filter( ( p ) => p.userData.kind === 'brush' ).forEach( ( p ) => {
-
-					const on = p.userData.brush === name;
-					p.material.emissiveIntensity = on ? 0.6 : 0;
-					p.scale.setScalar( on ? 1.3 : 1 );
-
-				} );
-				[ controller1, controller2 ].forEach( ( c ) => { c.getObjectByName( 'pivot' ).geometry = tipGeometries[ name ]; } );
-				updateBoard();
+				if ( palette.parent === controller ) return undefined;
+				raycaster.setFromXRController( controller );
+				raycaster.far = 0.5;
+				return raycaster.intersectObjects( palette.children, false )[ 0 ];
 
 			}
 
-			function setSize( s ) {
+			// apply one setting to both painters, the palette, the desktop sliders and the brush tips
+			function setBrush( key, value ) {
 
-				state.size = THREE.MathUtils.clamp( s, 0.2, 4 );
-				[ controller1, controller2 ].forEach( ( c ) => c.getObjectByName( 'pivot' ).scale.setScalar( state.size ) );
-				updateBoard();
+				brush[ key ] = value;
+				color.setHSL( brush.hue, brush.sat, brush.light, THREE.SRGBColorSpace );
 
-			}
+				painters.forEach( ( p ) => {
 
-			function finishStroke( brush, start ) {
-
-				brush.end();
-				if ( brush.getCount() > start ) strokes.push( { brush, start } );
-
-			}
-
-			function isPainting() {
-
-				return controller1.userData.isSelecting || controller2.userData.isSelecting || mouse.painting;
-
-			}
-
-			function undo() {
-
-				if ( isPainting() ) return;
-				const s = strokes.pop();
-				if ( s ) s.brush.rewind( s.start );
-
-			}
-
-			function clear() {
-
-				if ( isPainting() ) return;
-				allBrushes.forEach( ( b ) => b.rewind( 0 ) );
-				strokes.length = 0;
-
-			}
-
-			function flash( mesh ) {
-
-				mesh.material.emissiveIntensity = 0.8;
-				setTimeout( () => { mesh.material.emissiveIntensity = 0; }, 200 );
-
-			}
-
-			// ---------- desktop mouse ----------
-
-			const mouse = { painting: false, picked: false, src: { tip: new THREE.Vector3(), origin: new THREE.Vector3(), dir: new THREE.Vector3() }, brush: null, start: 0 };
-			const ndc = new THREE.Vector2();
-
-			function mouseRay( e ) {
-
-				ndc.set( ( e.clientX / window.innerWidth ) * 2 - 1, - ( e.clientY / window.innerHeight ) * 2 + 1 );
-				raycaster.setFromCamera( ndc, camera );
-				raycaster.far = Infinity;
-
-			}
-
-			function updateMouseSrc() {
-
-				const hit = raycaster.intersectObject( easelSurface, false )[ 0 ];
-				if ( hit ) mouse.src.tip.copy( hit.point ).z += 0.01;
-				mouse.src.origin.copy( camera.position );
-				mouse.src.dir.copy( raycaster.ray.direction );
-				if ( hit ) {
-
-					// lob paint-balls so they arc onto the clicked point (launch speed 7 m/s, gravity 9.8)
-					const d = mouse.src.dir.copy( hit.point ).sub( camera.position );
-					const t = d.length() / 7;
-					d.y += 0.5 * 9.8 * t * t;
-					d.normalize();
-
-				}
-
-				return hit;
-
-			}
-
-			function setupDesktopInput() {
-
-				// listening on the canvas runs before OrbitControls (on the container), so disabling it here blocks the orbit
-				renderer.domElement.addEventListener( 'pointerdown', ( e ) => {
-
-					if ( renderer.xr.isPresenting || e.button !== 0 ) return;
-					mouseRay( e );
-
-					const pick = raycaster.intersectObjects( pickables, false )[ 0 ];
-					if ( pick ) {
-
-						pick.object.userData.onPick();
-						controls.enabled = false;
-						mouse.picked = true;
-						return;
-
-					}
-
-					if ( updateMouseSrc() ) {
-
-						controls.enabled = false;
-						mouse.brush = brushSets[ 0 ][ state.brush ];
-						mouse.start = mouse.brush.getCount();
-						mouse.brush.begin( mouse.src );
-						mouse.painting = true;
-
-					}
+					p.setColor( color );
+					p.setShape( brush.shape );
+					p.setDeform( brush.width, brush.height, brush.twist );
 
 				} );
 
-				renderer.domElement.addEventListener( 'pointermove', ( e ) => {
+				SLIDERS.forEach( ( s ) => {
 
-					if ( ! mouse.painting ) return;
-					mouseRay( e );
-					updateMouseSrc();
-
-				} );
-
-				window.addEventListener( 'pointerup', () => {
-
-					if ( mouse.painting ) finishStroke( mouse.brush, mouse.start );
-					mouse.painting = false;
-					mouse.picked = false;
-					controls.enabled = true;
+					s.redraw();
+					s.marker.position.x = ( ( brush[ s.key ] - s.min ) / ( s.max - s.min ) - 0.5 ) * 0.12;
+					document.getElementById( s.key ).value = brush[ s.key ];
 
 				} );
+				palette.children.forEach( ( c ) => c.userData.shape && c.scale.setScalar( c.userData.shape === brush.shape ? 1.5 : 1 ) );
 
-				window.addEventListener( 'keydown', ( e ) => {
+				[ controller1, controller2 ].forEach( ( c ) => {
 
-					const k = e.key.toLowerCase();
-					if ( k === '1' ) setBrush( 'tube' );
-					else if ( k === '2' ) setBrush( 'spray' );
-					else if ( k === '3' ) setBrush( 'launch' );
-					else if ( k === '[' ) setSize( state.size - 0.2 );
-					else if ( k === ']' ) setSize( state.size + 0.2 );
-					else if ( k === 'z' ) undo();
-					else if ( k === 'c' ) clear();
+					const pivot = c.getObjectByName( 'pivot' );
+					pivot.material.color.copy( color );
+					pivot.scale.set( pivot.scale.z * brush.width, pivot.scale.z * brush.height, pivot.scale.z );
 
 				} );
 
@@ -588,64 +309,58 @@
 
 				camera.aspect = window.innerWidth / window.innerHeight;
 				camera.updateProjectionMatrix();
+
 				renderer.setSize( window.innerWidth, window.innerHeight );
 
 			}
 
-			// ---------- per frame ----------
+			//
 
-			function getControllerSrc( controller, src ) {
-
-				const pivot = controller.getObjectByName( 'pivot' );
-				src.tip.setFromMatrixPosition( pivot.matrixWorld );
-				src.origin.setFromMatrixPosition( controller.matrixWorld );
-				src.dir.set( 0, 0, - 1 ).applyQuaternion( controller.getWorldQuaternion( new THREE.Quaternion() ) );
-				return src;
-
-			}
-
-			function handleController( controller, dt ) {
+			function handleController( controller ) {
 
 				controller.updateMatrixWorld( true );
-				const ud = controller.userData;
 
-				// brush size: grip + move hand (original example), or thumbstick
-				if ( ud.isSqueezing === true ) {
+				const userData = controller.userData;
+				const painter = userData.painter;
 
-					setSize( ud.scaleAtSqueezeStart + ( controller.position.y - ud.positionAtSqueezeStart ) * 5 );
+				const pivot = controller.getObjectByName( 'pivot' );
+
+				if ( userData.picking ) {
+
+					const hit = pickPalette( controller );
+					if ( hit && hit.object === userData.picking ) hit.object.userData.pick( hit.uv ); // drag along a slider
 
 				}
 
-				const axis = ud.inputSource?.gamepad?.axes?.[ 3 ] ?? 0;
-				if ( Math.abs( axis ) > 0.2 ) setSize( state.size * ( 1 - axis * dt * 1.5 ) );
+				if ( userData.isSqueezing === true ) {
 
-				if ( ud.isSelecting === true && ! ud.strokeBrush.full() ) {
+					const delta = ( controller.position.y - userData.positionAtSqueezeStart ) * 5;
+					const scale = Math.max( 0.1, userData.scaleAtSqueezeStart + delta );
 
-					ud.strokeBrush.move( getControllerSrc( controller, ud.src ), dt );
+					pivot.scale.set( scale * brush.width, scale * brush.height, scale );
+					painter.setSize( scale );
+
+				}
+
+				cursor.setFromMatrixPosition( pivot.matrixWorld );
+
+				if ( userData.isSelecting === true ) {
+
+					painter.lineTo( cursor );
+					painter.update();
 
 				}
 
 			}
 
-			function animate( time ) {
+			function animate() {
 
-				const dt = Math.min( 0.05, ( time - lastTime ) / 1000 || 0 );
-				lastTime = time;
-
-				handleController( controller1, dt );
-				handleController( controller2, dt );
-
-				if ( mouse.painting && ! mouse.brush.full() ) mouse.brush.move( mouse.src, dt );
-
-				allBrushes.forEach( ( b ) => b.simulate( dt ) );
-
-				scene.getObjectByName( 'knot' ).rotation.y += dt * 0.4;
+				handleController( controller1 );
+				handleController( controller2 );
 
 				renderer.render( scene, camera );
 
 			}
-
-			init();
 
 		</script>
 	</body>
