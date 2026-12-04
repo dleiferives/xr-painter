@@ -14,7 +14,7 @@
 
 		<div id="info">
 			<b>xr-painter</b>: adapted from the three.js xr - paint example<br>
-			Pick a colour, shape and size on the panel (click it, or point and pull the trigger in VR). Hold the trigger in the air to paint. Thumbstick left/right: brush size. X: undo. On Quest 3 you paint in your own room (passthrough).
+			Pick a colour, shape and size on the panel (click it, or point and pull the trigger in VR). Hold the trigger in the air to paint. Thumbstick left/right: brush size, up/down: how far from your hand it paints. X: undo. On Quest 3 you paint in your own room (passthrough).
 		</div>
 
 		<script type="importmap">
@@ -30,7 +30,7 @@
 
 			import * as THREE from 'three';
 			import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-			import { TubePainter, SHAPES } from './js/TubePainter.js';
+			import { StampPainter, SHAPES, shapeGeometry } from './js/StampPainter.js';
 			import { XRButton } from 'three/addons/webxr/XRButton.js';
 
 			let camera, scene, renderer;
@@ -40,13 +40,14 @@
 			const color = new THREE.Color();
 
 			// brush settings, edited on the in-scene panel
-			const brush = { hue: 0, sat: 1, val: 1, size: 1, shape: 'circle', width: 1, height: 1 };
+			const brush = { hue: 0, sat: 1, val: 1, size: 1, shape: 'circle', width: 1, height: 1, reach: 0.05 }; // reach: metres from hand to brush
 			const recent = []; // last colours painted with
-			const strokes = []; // undo stack: { painter, start }
+			const strokes = []; // undo stack: { shape, start }
 			const raycaster = new THREE.Raycaster();
 			const widgets = []; // panel parts you can point at: userData.set( uv ), userData.draw()
-			let panel, painters, pivotMaterial;
+			let panel, stamps, pivotMaterial;
 			const hovered = {}; // what each pointer is over
+			const _turn = new THREE.Quaternion();
 			let tipKey = '', squareHue = - 1; // skip redrawing what hasn't changed
 
 			let controls;
@@ -79,11 +80,7 @@
 
 				//
 
-				const painter1 = new TubePainter();
-				scene.add( painter1.mesh );
-
-				const painter2 = new TubePainter();
-				scene.add( painter2.mesh );
+				stamps = new StampPainter( scene ); // strokes are flat brush shapes placed along the hand's path
 
 				//
 
@@ -115,10 +112,9 @@
 					const pivot = this.getObjectByName( 'pivot' );
 					cursor.setFromMatrixPosition( pivot.matrixWorld );
 
-					const painter = this.userData.painter;
-					strokes.push( { painter, start: painter.mesh.geometry.drawRange.count } );
-					painter.moveTo( cursor );
+					strokes.push( { shape: brush.shape, start: stamps.count( brush.shape ) } );
 					this.userData.smoothed = cursor.clone(); // stroke follows a smoothed copy of the hand
+					this.userData.smoothedTurn = this.getWorldQuaternion( new THREE.Quaternion() );
 					this.userData.inputSource?.gamepad?.hapticActuators?.[ 0 ]?.pulse( 0.3, 20 );
 
 					this.userData.isSelecting = true;
@@ -154,7 +150,6 @@
 				controller1.addEventListener( 'selectend', onSelectEnd );
 				controller1.addEventListener( 'squeezestart', onSqueezeStart );
 				controller1.addEventListener( 'squeezeend', onSqueezeEnd );
-				controller1.userData.painter = painter1;
 				scene.add( controller1 );
 
 				controller2 = renderer.xr.getController( 1 );
@@ -162,7 +157,6 @@
 				controller2.addEventListener( 'selectend', onSelectEnd );
 				controller2.addEventListener( 'squeezestart', onSqueezeStart );
 				controller2.addEventListener( 'squeezeend', onSqueezeEnd );
-				controller2.userData.painter = painter2;
 				scene.add( controller2 );
 
 				//
@@ -187,7 +181,6 @@
 				controller1.add( group.clone() );
 				controller2.add( group.clone() );
 
-				painters = [ painter1, painter2 ];
 				buildPanel();
 				placePanel();
 				[ controller1, controller2 ].forEach( ( c ) => c.addEventListener( 'connected', ( e ) => {
@@ -267,8 +260,8 @@
 			function buildPanel() {
 
 				panel = new THREE.Group();
-				const back = new THREE.Mesh( new THREE.PlaneGeometry( 0.3, 0.5 ), new THREE.MeshBasicMaterial( { color: 0x111111 } ) );
-				back.position.set( 0, - 0.03, - 0.002 );
+				const back = new THREE.Mesh( new THREE.PlaneGeometry( 0.3, 0.54 ), new THREE.MeshBasicMaterial( { color: 0x111111 } ) );
+				back.position.set( 0, - 0.05, - 0.002 );
 				panel.add( back );
 
 				// top bar filled with the current colour
@@ -391,24 +384,23 @@
 				} );
 
 				// sliders with their value written on them
-				[ [ 'size', - 0.16 ], [ 'width', - 0.2 ], [ 'height', - 0.24 ] ].forEach( ( [ key, y ] ) => {
+				[ [ 'size', - 0.16, 0.2, 4 ], [ 'width', - 0.2, 0.2, 5 ], [ 'height', - 0.24, 0.2, 5 ], [ 'reach', - 0.28, 0.05, 1 ] ].forEach( ( [ key, y, min, max ] ) => {
 
-					const max = key === 'size' ? 4 : 5;
 					const slider = canvasPlane( 0.27, 0.032, 512, 64, ( ctx, w, h ) => {
 
 						ctx.fillStyle = '#333';
 						ctx.fillRect( 0, 0, w, h );
 						ctx.fillStyle = '#4a8cff';
-						ctx.fillRect( 0, 0, w * ( brush[ key ] - 0.2 ) / ( max - 0.2 ), h );
+						ctx.fillRect( 0, 0, w * ( brush[ key ] - min ) / ( max - min ), h );
 						ctx.fillStyle = '#fff';
 						ctx.font = 'bold 36px sans-serif';
-						ctx.fillText( `${ key } ${ brush[ key ].toFixed( 1 ) }`, 16, 46 );
+						ctx.fillText( key === 'reach' ? `reach ${ Math.round( brush.reach * 100 ) } cm` : `${ key } ${ brush[ key ].toFixed( 1 ) }`, 16, 46 );
 
 					} );
 					slider.position.y = y;
 					slider.userData.set = ( uv ) => {
 
-						brush[ key ] = 0.2 + uv.x * ( max - 0.2 );
+						brush[ key ] = min + uv.x * ( max - min );
 						applyBrush();
 
 					};
@@ -423,7 +415,7 @@
 
 				if ( controller1.userData.isSelecting || controller2.userData.isSelecting ) return;
 				const stroke = strokes.pop();
-				if ( stroke ) stroke.painter.rewind( stroke.start );
+				if ( stroke ) stamps.rewind( stroke.shape, stroke.start );
 
 			}
 
@@ -458,7 +450,7 @@
 				( hand ?? scene ).add( panel );
 				if ( hand ) {
 
-					panel.position.set( 0, 0.17, - 0.05 );
+					panel.position.set( 0, 0.19, - 0.05 );
 					panel.rotation.set( - 0.6, 0, 0 );
 					panel.scale.setScalar( 1 );
 
@@ -500,14 +492,6 @@
 			function applyBrush() {
 
 				hsvColour( brush, color );
-				painters.forEach( ( p ) => {
-
-					p.setColor( color );
-					p.setSize( brush.size );
-					p.setShape( brush.shape );
-					p.setDeform( brush.width, brush.height, 0 );
-
-				} );
 
 				panel.getObjectByName( 'colourBar' ).material.color.copy( color );
 				const marker = panel.getObjectByName( 'marker' );
@@ -522,11 +506,16 @@
 				// brush tip preview: the stroke's outline in its colour, width, height and size (size 1 = 0.01 m radius)
 				pivotMaterial.color.copy( color );
 				const key = brush.shape + brush.width + brush.height;
-				[ controller1, controller2 ].forEach( ( c ) => c.getObjectByName( 'pivot' ).scale.setScalar( brush.size ) );
+				[ controller1, controller2 ].forEach( ( c ) => {
+
+					const pivot = c.getObjectByName( 'pivot' );
+					pivot.scale.setScalar( brush.size );
+					pivot.position.z = - brush.reach; // the brush sits this far in front of the hand
+
+				} );
 				if ( key === tipKey ) return;
 				tipKey = key;
-				const outline = new THREE.Shape( SHAPES[ brush.shape ].map( ( [ x, y ] ) => new THREE.Vector2( x * 0.01 * brush.width, y * 0.01 * brush.height ) ) );
-				const geometry = new THREE.ShapeGeometry( outline );
+				const geometry = shapeGeometry( brush.shape, brush.width, brush.height );
 				controller1.getObjectByName( 'pivot' ).geometry.dispose();
 				[ controller1, controller2 ].forEach( ( c ) => { c.getObjectByName( 'pivot' ).geometry = geometry; } );
 
@@ -548,8 +537,6 @@
 				controller.updateMatrixWorld( true );
 
 				const userData = controller.userData;
-				const painter = userData.painter;
-
 				const pivot = controller.getObjectByName( 'pivot' );
 
 				// cursor: ray stops at the panel and a dot marks the spot; hovered control lights up
@@ -572,6 +559,14 @@
 
 				}
 
+				// thumbstick up/down = reach (push forward to paint farther away)
+				if ( gamepad && panel.parent !== controller && Math.abs( gamepad.axes[ 3 ] ?? 0 ) > 0.3 ) {
+
+					brush.reach = THREE.MathUtils.clamp( brush.reach - gamepad.axes[ 3 ] * 0.01, 0.05, 1 );
+					applyBrush();
+
+				}
+
 				const undoPressed = panel.parent === controller && gamepad?.buttons[ 4 ]?.pressed;
 				if ( undoPressed && ! userData.undoWasPressed ) undo();
 				userData.undoWasPressed = undoPressed;
@@ -588,15 +583,20 @@
 
 				if ( userData.isSelecting === true ) {
 
-					// smoothing: move halfway toward the hand each frame, and skip tiny steps
+					// smoothing: position and hand rotation move halfway toward the hand each frame
 					const smoothed = userData.smoothed.lerp( cursor, 0.5 );
-					if ( smoothed.distanceTo( userData.lastPoint ?? cursor ) > 0.002 * brush.size || ! userData.lastPoint ) {
+					const turn = userData.smoothedTurn.slerp( controller.getWorldQuaternion( _turn ), 0.5 );
 
-						// pressure: a light trigger pull paints thinner (mouse / no gamepad = full size)
-						const pressure = gamepad?.buttons[ 0 ]?.value ?? 1;
-						painter.setSize( brush.size * ( 0.25 + 0.75 * pressure ) );
-						painter.lineTo( smoothed );
-						painter.update();
+					// pressure: a light trigger pull paints smaller (no gamepad = full size)
+					const pressure = gamepad?.buttons[ 0 ]?.value ?? 1;
+					const scale = brush.size * ( 0.25 + 0.75 * pressure );
+
+					// lay a flat copy of the brush shape, turned like the hand, every time the hand moves
+					// a fraction of the shape's size, so the copies overlap into a continuous stroke
+					const spacing = 0.01 * scale * Math.min( brush.width, brush.height ) * 0.4;
+					if ( ! userData.lastPoint || smoothed.distanceTo( userData.lastPoint ) > Math.max( spacing, 0.001 ) ) {
+
+						stamps.stamp( brush.shape, smoothed, turn, scale * brush.width, scale * brush.height, color );
 						userData.lastPoint = smoothed.clone();
 
 					}
