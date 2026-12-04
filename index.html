@@ -14,7 +14,7 @@
 
 		<div id="info">
 			<b>xr-painter</b>: adapted from the three.js xr - paint example<br>
-			Pick a colour, shape and size on the panel (click it, or point and pull the trigger in VR). Hold the trigger in the air to paint. Grip + move up/down: brush size.
+			Pick a colour, shape and size on the panel (click it, or point and pull the trigger in VR). Hold the trigger in the air to paint. Thumbstick left/right: brush size. X: undo. On Quest 3 you paint in your own room (passthrough).
 		</div>
 
 		<script type="importmap">
@@ -31,7 +31,7 @@
 			import * as THREE from 'three';
 			import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 			import { TubePainter, SHAPES } from './js/TubePainter.js';
-			import { VRButton } from 'three/addons/webxr/VRButton.js';
+			import { XRButton } from 'three/addons/webxr/XRButton.js';
 
 			let camera, scene, renderer;
 			let controller1, controller2;
@@ -40,11 +40,14 @@
 			const color = new THREE.Color();
 
 			// brush settings, edited on the in-scene panel
-			const brush = { hue: 0, light: 0.5, shape: 'circle', width: 1, height: 1 };
+			const brush = { hue: 0, sat: 1, val: 1, size: 1, shape: 'circle', width: 1, height: 1 };
+			const recent = []; // last colours painted with
+			const strokes = []; // undo stack: { painter, start }
 			const raycaster = new THREE.Raycaster();
 			const widgets = []; // panel parts you can point at: userData.set( uv ), userData.draw()
 			let panel, painters, pivotMaterial;
 			const hovered = {}; // what each pointer is over
+			let tipKey = '', squareHue = - 1; // skip redrawing what hasn't changed
 
 			let controls;
 
@@ -91,7 +94,7 @@
 				renderer.xr.enabled = true;
 				container.appendChild( renderer.domElement );
 
-				document.body.appendChild( VRButton.createButton( renderer ) );
+				document.body.appendChild( XRButton.createButton( renderer ) );
 
 				// controllers
 
@@ -113,6 +116,7 @@
 					cursor.setFromMatrixPosition( pivot.matrixWorld );
 
 					const painter = this.userData.painter;
+					strokes.push( { painter, start: painter.mesh.geometry.drawRange.count } );
 					painter.moveTo( cursor );
 
 					this.userData.isSelecting = true;
@@ -121,6 +125,7 @@
 
 				function onSelectEnd() {
 
+					if ( this.userData.isSelecting ) rememberColour();
 					this.userData.isSelecting = false;
 					this.userData.active = null;
 
@@ -132,7 +137,7 @@
 					this.userData.positionAtSqueezeStart = this.position.y;
 			
 					const pivot = this.getObjectByName( 'pivot' );
-					this.userData.scaleAtSqueezeStart = pivot.scale.x;
+					this.userData.scaleAtSqueezeStart = brush.size;
 
 				}
 
@@ -185,6 +190,7 @@
 				placePanel();
 				[ controller1, controller2 ].forEach( ( c ) => c.addEventListener( 'connected', ( e ) => {
 
+					c.userData.inputSource = e.data;
 					if ( e.data.handedness === 'left' ) placePanel( c );
 
 				} ) );
@@ -259,33 +265,39 @@
 			function buildPanel() {
 
 				panel = new THREE.Group();
-				const back = new THREE.Mesh( new THREE.PlaneGeometry( 0.3, 0.36 ), new THREE.MeshBasicMaterial( { color: 0x111111 } ) );
-				back.position.z = - 0.002;
+				const back = new THREE.Mesh( new THREE.PlaneGeometry( 0.3, 0.5 ), new THREE.MeshBasicMaterial( { color: 0x111111 } ) );
+				back.position.set( 0, - 0.03, - 0.002 );
 				panel.add( back );
 
 				// top bar filled with the current colour
 				const bar = new THREE.Mesh( new THREE.PlaneGeometry( 0.3, 0.03 ), new THREE.MeshBasicMaterial() );
 				bar.name = 'colourBar';
-				bar.position.y = 0.165;
+				bar.position.y = 0.205;
 				panel.add( bar );
 
-				// colour square: left to right = hue, top to bottom = light to dark
-				const square = canvasPlane( 0.27, 0.15, 64, 32, ( ctx, w, h ) => {
+				// colour picker, as in painting apps: saturation (left to right) x brightness (bottom to top) square + hue strip
+				const square = canvasPlane( 0.2, 0.2, 128, 128, ( ctx, w, h ) => {
 
-					for ( let x = 0; x < w; x ++ ) for ( let y = 0; y < h; y ++ ) {
-
-						ctx.fillStyle = `hsl(${ x / w * 360 }, 100%, ${ 95 - y / h * 90 }%)`;
-						ctx.fillRect( x, y, 1, 1 );
-
-					}
+					ctx.fillStyle = `hsl(${ brush.hue * 360 }, 100%, 50%)`;
+					ctx.fillRect( 0, 0, w, h );
+					const white = ctx.createLinearGradient( 0, 0, w, 0 );
+					white.addColorStop( 0, '#fff' );
+					white.addColorStop( 1, 'rgba(255,255,255,0)' );
+					ctx.fillStyle = white;
+					ctx.fillRect( 0, 0, w, h );
+					const black = ctx.createLinearGradient( 0, 0, 0, h );
+					black.addColorStop( 0, 'rgba(0,0,0,0)' );
+					black.addColorStop( 1, '#000' );
+					ctx.fillStyle = black;
+					ctx.fillRect( 0, 0, w, h );
 
 				} );
-				square.position.y = 0.065;
-				delete square.userData.draw; // static: only the sliders redraw
+				square.name = 'square';
+				square.position.set( - 0.035, 0.075, 0 );
 				square.userData.set = ( uv ) => {
 
-					brush.hue = uv.x;
-					brush.light = 0.05 + uv.y * 0.9;
+					brush.sat = uv.x;
+					brush.val = uv.y;
 					applyBrush();
 
 				};
@@ -295,12 +307,72 @@
 				marker.name = 'marker';
 				square.add( marker );
 
+				const hueStrip = canvasPlane( 0.035, 0.2, 8, 128, ( ctx, w, h ) => {
+
+					for ( let y = 0; y < h; y ++ ) {
+
+						ctx.fillStyle = `hsl(${ ( 1 - y / h ) * 360 }, 100%, 50%)`;
+						ctx.fillRect( 0, y, w, 1 );
+
+					}
+
+				} );
+				delete hueStrip.userData.draw; // never changes
+				hueStrip.position.set( 0.105, 0.075, 0 );
+				hueStrip.userData.set = ( uv ) => {
+
+					brush.hue = Math.min( uv.y, 0.999 );
+					applyBrush();
+
+				};
+				widgets.push( hueStrip );
+				panel.add( hueStrip );
+				const hueMarker = new THREE.Mesh( new THREE.PlaneGeometry( 0.045, 0.004 ), new THREE.MeshBasicMaterial() );
+				hueMarker.name = 'hueMarker';
+				hueMarker.position.z = 0.001;
+				hueStrip.add( hueMarker );
+
+				// recent colours + undo
+				for ( let i = 0; i < 4; i ++ ) {
+
+					const swatch = new THREE.Mesh( new THREE.PlaneGeometry( 0.035, 0.035 ), new THREE.MeshBasicMaterial( { color: 0x333333 } ) );
+					swatch.position.set( - 0.115 + i * 0.045, - 0.05, 0 );
+					swatch.userData.recent = i;
+					swatch.userData.set = () => {
+
+						if ( ! recent[ i ] ) return;
+						Object.assign( brush, recent[ i ] );
+						applyBrush();
+
+					};
+					widgets.push( swatch );
+					panel.add( swatch );
+
+				}
+
+				const undoButton = canvasPlane( 0.07, 0.035, 128, 64, ( ctx, w, h ) => {
+
+					ctx.fillStyle = '#555';
+					ctx.fillRect( 0, 0, w, h );
+					ctx.fillStyle = '#fff';
+					ctx.font = 'bold 34px sans-serif';
+					ctx.fillText( 'UNDO', 14, 45 );
+
+				} );
+				delete undoButton.userData.draw;
+				undoButton.position.set( 0.105, - 0.05, 0 );
+				undoButton.userData.set = undo;
+				undoButton.userData.button = true;
+				widgets.push( undoButton );
+				panel.add( undoButton );
+
 				// shape buttons, each showing its outline
 				Object.entries( SHAPES ).forEach( ( [ name, points ], i, all ) => {
 
 					const button = new THREE.Mesh( new THREE.PlaneGeometry( 0.048, 0.048 ), new THREE.MeshBasicMaterial( { color: 0x333333 } ) );
-					button.position.set( ( i - ( all.length - 1 ) / 2 ) * 0.056, - 0.045, 0 );
+					button.position.set( ( i - ( all.length - 1 ) / 2 ) * 0.056, - 0.105, 0 );
 					button.userData.shape = name;
+					button.userData.button = true;
 					button.userData.set = () => {
 
 						brush.shape = name;
@@ -317,15 +389,15 @@
 				} );
 
 				// sliders with their value written on them
-				[ [ 'width', - 0.1 ], [ 'height', - 0.145 ] ].forEach( ( [ key, y ] ) => {
+				[ [ 'size', - 0.16 ], [ 'width', - 0.2 ], [ 'height', - 0.24 ] ].forEach( ( [ key, y ] ) => {
 
-					const slider = canvasPlane( 0.27, 0.035, 512, 64, ( ctx, w, h ) => {
+					const max = key === 'size' ? 4 : 5;
+					const slider = canvasPlane( 0.27, 0.032, 512, 64, ( ctx, w, h ) => {
 
-						const t = ( brush[ key ] - 0.2 ) / 4.8;
 						ctx.fillStyle = '#333';
 						ctx.fillRect( 0, 0, w, h );
 						ctx.fillStyle = '#4a8cff';
-						ctx.fillRect( 0, 0, w * t, h );
+						ctx.fillRect( 0, 0, w * ( brush[ key ] - 0.2 ) / ( max - 0.2 ), h );
 						ctx.fillStyle = '#fff';
 						ctx.font = 'bold 36px sans-serif';
 						ctx.fillText( `${ key } ${ brush[ key ].toFixed( 1 ) }`, 16, 46 );
@@ -334,7 +406,7 @@
 					slider.position.y = y;
 					slider.userData.set = ( uv ) => {
 
-						brush[ key ] = 0.2 + uv.x * 4.8;
+						brush[ key ] = 0.2 + uv.x * ( max - 0.2 );
 						applyBrush();
 
 					};
@@ -345,21 +417,54 @@
 
 			}
 
+			function undo() {
+
+				if ( controller1.userData.isSelecting || controller2.userData.isSelecting ) return;
+				const stroke = strokes.pop();
+				if ( stroke ) stroke.painter.rewind( stroke.start );
+
+			}
+
+			function rememberColour() {
+
+				const entry = { hue: brush.hue, sat: brush.sat, val: brush.val };
+				const same = recent.findIndex( ( c ) => c.hue === entry.hue && c.sat === entry.sat && c.val === entry.val );
+				if ( same >= 0 ) recent.splice( same, 1 );
+				recent.unshift( entry );
+				recent.length = Math.min( recent.length, 4 );
+				widgets.forEach( ( w ) => {
+
+					const c = recent[ w.userData.recent ];
+					if ( c ) w.userData.colour = hsvColour( c, new THREE.Color() );
+
+				} );
+				setHover( 'refresh', null );
+
+			}
+
+			function hsvColour( { hue, sat, val }, target ) {
+
+				const l = val * ( 1 - sat / 2 );
+				const s = l === 0 || l === 1 ? 0 : ( val - l ) / Math.min( l, 1 - l );
+				return target.setHSL( hue, s, l, THREE.SRGBColorSpace );
+
+			}
+
 			// VR: on the left hand, tilted toward you. Desktop: floating in front of the camera
 			function placePanel( hand ) {
 
 				( hand ?? scene ).add( panel );
 				if ( hand ) {
 
-					panel.position.set( 0, 0.13, - 0.05 );
+					panel.position.set( 0, 0.17, - 0.05 );
 					panel.rotation.set( - 0.6, 0, 0 );
 					panel.scale.setScalar( 1 );
 
 				} else {
 
-					panel.position.set( - 0.5, 1.6, 1.9 );
+					panel.position.set( - 0.5, 1.6, 1.8 );
 					panel.rotation.set( 0, 0.35, 0 );
-					panel.scale.setScalar( 1.2 );
+					panel.scale.setScalar( 1.0 );
 
 				}
 
@@ -381,8 +486,9 @@
 				const lit = new Set( Object.values( hovered ) );
 				widgets.forEach( ( w ) => {
 
-					const selected = w.userData.shape === brush.shape;
-					if ( w.userData.shape ) w.material.color.set( selected ? 0x4a8cff : lit.has( w ) ? 0x666666 : 0x333333 );
+					if ( w.userData.colour ) w.material.color.copy( w.userData.colour ).multiplyScalar( lit.has( w ) ? 1 : 0.75 );
+					else if ( w.userData.recent !== undefined ) w.material.color.set( 0x222222 );
+					else if ( w.userData.shape ) w.material.color.set( w.userData.shape === brush.shape ? 0x4a8cff : lit.has( w ) ? 0x666666 : 0x333333 );
 					else w.material.color.set( lit.has( w ) ? 0xffffff : 0xbbbbbb );
 
 				} );
@@ -391,10 +497,11 @@
 
 			function applyBrush() {
 
-				color.setHSL( brush.hue, 1, brush.light, THREE.SRGBColorSpace );
+				hsvColour( brush, color );
 				painters.forEach( ( p ) => {
 
 					p.setColor( color );
+					p.setSize( brush.size );
 					p.setShape( brush.shape );
 					p.setDeform( brush.width, brush.height, 0 );
 
@@ -402,22 +509,24 @@
 
 				panel.getObjectByName( 'colourBar' ).material.color.copy( color );
 				const marker = panel.getObjectByName( 'marker' );
-				marker.position.set( ( brush.hue - 0.5 ) * 0.27, ( ( brush.light - 0.05 ) / 0.9 - 0.5 ) * 0.15, 0.001 );
-				marker.material.color.set( brush.light > 0.6 ? 0x000000 : 0xffffff );
-				widgets.forEach( ( w ) => w.userData.draw?.() );
+				marker.position.set( ( brush.sat - 0.5 ) * 0.2, ( brush.val - 0.5 ) * 0.2, 0.001 );
+				marker.material.color.set( brush.val > 0.6 && brush.sat < 0.5 ? 0x000000 : 0xffffff );
+				panel.getObjectByName( 'hueMarker' ).position.y = ( brush.hue - 0.5 ) * 0.2;
+				widgets.forEach( ( w ) => w.name !== 'square' && w.userData.draw?.() );
+				if ( squareHue !== brush.hue ) panel.getObjectByName( 'square' ).userData.draw(); // square shows the current hue
+				squareHue = brush.hue;
 				setHover( 'refresh', null );
 
-				// brush tip preview: the stroke's outline, in its colour, at its width / height (size 1 = 0.01 m radius)
+				// brush tip preview: the stroke's outline in its colour, width, height and size (size 1 = 0.01 m radius)
 				pivotMaterial.color.copy( color );
+				const key = brush.shape + brush.width + brush.height;
+				[ controller1, controller2 ].forEach( ( c ) => c.getObjectByName( 'pivot' ).scale.setScalar( brush.size ) );
+				if ( key === tipKey ) return;
+				tipKey = key;
 				const outline = new THREE.Shape( SHAPES[ brush.shape ].map( ( [ x, y ] ) => new THREE.Vector2( x * 0.01 * brush.width, y * 0.01 * brush.height ) ) );
 				const geometry = new THREE.ShapeGeometry( outline );
-				[ controller1, controller2 ].forEach( ( c ) => {
-
-					const pivot = c.getObjectByName( 'pivot' );
-					pivot.geometry.dispose();
-					pivot.geometry = geometry;
-
-				} );
+				controller1.getObjectByName( 'pivot' ).geometry.dispose();
+				[ controller1, controller2 ].forEach( ( c ) => { c.getObjectByName( 'pivot' ).geometry = geometry; } );
 
 			}
 
@@ -452,13 +561,24 @@
 				setHover( controller.id, hit?.object );
 				if ( userData.active && hit?.object === userData.active ) hit.object.userData.set( hit.uv ); // drag
 
+				// Tilt Brush style: painting hand's thumbstick left/right = size, palette hand's X button = undo
+				const gamepad = userData.inputSource?.gamepad;
+				if ( gamepad && panel.parent !== controller && Math.abs( gamepad.axes[ 2 ] ?? 0 ) > 0.3 ) {
+
+					brush.size = THREE.MathUtils.clamp( brush.size * ( 1 + gamepad.axes[ 2 ] * 0.03 ), 0.2, 4 );
+					applyBrush();
+
+				}
+
+				const undoPressed = panel.parent === controller && gamepad?.buttons[ 4 ]?.pressed;
+				if ( undoPressed && ! userData.undoWasPressed ) undo();
+				userData.undoWasPressed = undoPressed;
+
 				if ( userData.isSqueezing === true ) {
 
 					const delta = ( controller.position.y - userData.positionAtSqueezeStart ) * 5;
-					const scale = Math.max( 0.1, userData.scaleAtSqueezeStart + delta );
-
-					pivot.scale.setScalar( scale );
-					painter.setSize( scale );
+					brush.size = THREE.MathUtils.clamp( userData.scaleAtSqueezeStart + delta, 0.2, 4 );
+					applyBrush();
 
 				}
 
