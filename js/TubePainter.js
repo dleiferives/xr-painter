@@ -7,6 +7,7 @@ import {
 	Matrix4,
 	Matrix3,
 	Mesh,
+	DoubleSide,
 	MeshStandardMaterial,
 	Vector3
 } from 'three';
@@ -44,7 +45,7 @@ function TubePainter() {
 	geometry.setAttribute( 'color', colors );
 	geometry.drawRange.count = 0;
 
-	const material = new MeshStandardMaterial( { vertexColors: true } );
+	const material = new MeshStandardMaterial( { vertexColors: true, side: DoubleSide } ); // DoubleSide: non-circle strokes have open ends
 
 	const mesh = new Mesh( geometry, material );
 	mesh.frustumCulled = false;
@@ -624,9 +625,9 @@ function TubePainter() {
 // Brush cross-sections (unit 2D outlines). Added for this project.
 const SHAPES = {
 	circle: Array.from( { length: 15 }, ( _, i ) => [ Math.sin( i / 15 * Math.PI * 2 ), Math.cos( i / 15 * Math.PI * 2 ) ] ),
-	square: [ [ 1, 1 ], [ - 1, 1 ], [ - 1, - 1 ], [ 1, - 1 ] ],
-	ribbon: [ [ 2, 0.15 ], [ - 2, 0.15 ], [ - 2, - 0.15 ], [ 2, - 0.15 ] ],
-	triangle: [ [ 0, 1.2 ], [ - 1.04, - 0.6 ], [ 1.04, - 0.6 ] ],
+	square: [ [ 1, 1 ], [ 1, - 1 ], [ - 1, - 1 ], [ - 1, 1 ] ], // clockwise, like the circle, so faces point outward
+	ribbon: [ [ 2, 0.15 ], [ 2, - 0.15 ], [ - 2, - 0.15 ], [ - 2, 0.15 ] ],
+	triangle: [ [ 0, 1.2 ], [ 1.04, - 0.6 ], [ - 1.04, - 0.6 ] ],
 	star: Array.from( { length: 10 }, ( _, i ) => {
 
 		const a = i / 10 * Math.PI * 2, r = i % 2 ? 0.5 : 1.3;

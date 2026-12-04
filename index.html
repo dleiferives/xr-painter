@@ -14,7 +14,7 @@
 
 		<div id="info">
 			<b>xr-painter</b>: adapted from the three.js xr - paint example<br>
-			Use the brush panel in the scene: point and pull the trigger (or click it) to set colour, shape, width, height and twist. Hold the trigger in the air to paint.
+			Pick a colour, shape and size on the panel (click it, or point and pull the trigger in VR). Hold the trigger in the air to paint. Grip + move up/down: brush size.
 		</div>
 
 		<script type="importmap">
@@ -32,20 +32,19 @@
 			import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 			import { TubePainter, SHAPES } from './js/TubePainter.js';
 			import { VRButton } from 'three/addons/webxr/VRButton.js';
-			import { HTMLMesh } from 'three/addons/interactive/HTMLMesh.js';
-			import { InteractiveGroup } from 'three/addons/interactive/InteractiveGroup.js';
-			import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
 
 			let camera, scene, renderer;
 			let controller1, controller2;
 
 			const cursor = new THREE.Vector3();
 			const color = new THREE.Color();
-			const raycaster = new THREE.Raycaster();
-			let panel, panelMesh;
 
-			// brush settings, edited on the in-scene panel (lil-gui drawn into the scene, as in webxr_vr_sandbox)
-			const brush = { hue: 0, saturation: 1, lightness: 0.5, colour: '#ff0000', shape: 'circle', width: 1, height: 1, twist: 0 };
+			// brush settings, edited on the in-scene panel
+			const brush = { hue: 0, light: 0.5, shape: 'circle', width: 1, height: 1 };
+			const raycaster = new THREE.Raycaster();
+			const widgets = []; // panel parts you can point at: userData.set( uv ), userData.draw()
+			let panel, painters, pivotMaterial;
+			const hovered = {}; // what each pointer is over
 
 			let controls;
 
@@ -100,9 +99,15 @@
 
 					this.updateMatrixWorld( true );
 
-					// aiming at the panel: the panel handles the click, so don't paint
-					raycaster.setFromXRController( this );
-					if ( raycaster.intersectObject( panelMesh, false ).length > 0 ) return;
+					// pointing at the panel: use it instead of painting
+					const hit = panelHit( this );
+					if ( hit ) {
+
+						this.userData.active = hit.object;
+						hit.object.userData.set( hit.uv );
+						return;
+
+					}
 
 					const pivot = this.getObjectByName( 'pivot' );
 					cursor.setFromMatrixPosition( pivot.matrixWorld );
@@ -117,6 +122,7 @@
 				function onSelectEnd() {
 
 					this.userData.isSelecting = false;
+					this.userData.active = null;
 
 				}
 
@@ -154,76 +160,73 @@
 
 				//
 
-				const pivot = new THREE.Mesh( new THREE.IcosahedronGeometry( 0.01, 3 ) );
+				pivotMaterial = new THREE.MeshBasicMaterial( { side: THREE.DoubleSide } );
+				const pivot = new THREE.Mesh( new THREE.IcosahedronGeometry( 0.01, 3 ), pivotMaterial ); // geometry becomes the brush outline
 				pivot.name = 'pivot';
 				pivot.position.z = - 0.05;
 
 				const group = new THREE.Group();
 				group.add( pivot );
 
-				group.add( new THREE.Line( new THREE.BufferGeometry().setFromPoints( [ new THREE.Vector3(), new THREE.Vector3( 0, 0, - 1 ) ] ) ) );
+				// pointer ray and a cursor dot that sits where the ray meets the panel
+				const ray = new THREE.Line( new THREE.BufferGeometry().setFromPoints( [ new THREE.Vector3(), new THREE.Vector3( 0, 0, - 1 ) ] ), new THREE.LineBasicMaterial( { transparent: true, opacity: 0.5 } ) );
+				ray.name = 'ray';
+				ray.scale.z = 0.3;
+				group.add( ray );
+				const dot = new THREE.Mesh( new THREE.SphereGeometry( 0.006, 16, 8 ), new THREE.MeshBasicMaterial( { color: 0xffff00 } ) );
+				dot.name = 'dot';
+				group.add( dot );
 
 				controller1.add( group.clone() );
 				controller2.add( group.clone() );
 
-				// brush panel
-				const painters = [ painter1, painter2 ];
-
-				function applyBrush() {
-
-					color.setHSL( brush.hue, brush.saturation, brush.lightness, THREE.SRGBColorSpace );
-					brush.colour = '#' + color.getHexString( THREE.SRGBColorSpace );
-					colourView.updateDisplay();
-					shapeView.updateDisplay();
-					painters.forEach( ( p ) => {
-
-						p.setColor( color );
-						p.setShape( brush.shape );
-						p.setDeform( brush.width, brush.height, brush.twist );
-
-					} );
-					controller1.getObjectByName( 'pivot' ).material.color.copy( color ); // both tips share this material
-
-				}
-
-				const gui = new GUI( { width: 300, title: 'Brush' } );
-				const colourView = gui.addColor( brush, 'colour' ).disable(); // preview only
-				gui.add( brush, 'hue', 0, 1, 0.01 ).onChange( applyBrush );
-				gui.add( brush, 'saturation', 0, 1, 0.01 ).onChange( applyBrush );
-				gui.add( brush, 'lightness', 0.05, 0.95, 0.01 ).onChange( applyBrush );
-				const shapeView = gui.add( brush, 'shape' ).disable();
-				const shapes = gui.addFolder( 'Shapes' );
-				Object.keys( SHAPES ).forEach( ( name ) => shapes.add( { [ name ]: () => { brush.shape = name; applyBrush(); } }, name ) );
-				gui.add( brush, 'width', 0.2, 5, 0.1 ).onChange( applyBrush );
-				gui.add( brush, 'height', 0.2, 5, 0.1 ).onChange( applyBrush );
-				gui.add( brush, 'twist', - 3, 3, 0.1 ).onChange( applyBrush );
-				gui.domElement.style.visibility = 'hidden';
-
-				panel = new InteractiveGroup();
-				panel.listenToPointerEvents( renderer, camera );
-				panel.listenToXRControllerEvents( controller1 );
-				panel.listenToXRControllerEvents( controller2 );
-				panelMesh = new HTMLMesh( gui.domElement );
-				panel.add( panelMesh );
+				painters = [ painter1, painter2 ];
+				buildPanel();
 				placePanel();
-				applyBrush();
-
-				// in VR the panel rides on the left hand; on desktop it floats beside the canvas area
 				[ controller1, controller2 ].forEach( ( c ) => c.addEventListener( 'connected', ( e ) => {
 
 					if ( e.data.handedness === 'left' ) placePanel( c );
 
 				} ) );
 				renderer.xr.addEventListener( 'sessionend', () => placePanel() );
+				applyBrush();
 
-				// desktop: don't orbit the camera while dragging a panel slider
+				// desktop mouse on the panel
+				const mouse = { active: null, ndc: new THREE.Vector2() };
+				const mouseHit = ( e ) => {
+
+					mouse.ndc.set( e.clientX / window.innerWidth * 2 - 1, - e.clientY / window.innerHeight * 2 + 1 );
+					raycaster.setFromCamera( mouse.ndc, camera );
+					raycaster.far = Infinity;
+					return raycaster.intersectObjects( widgets, false )[ 0 ];
+
+				};
+
 				renderer.domElement.addEventListener( 'pointerdown', ( e ) => {
 
-					raycaster.setFromCamera( new THREE.Vector2( e.clientX / window.innerWidth * 2 - 1, - e.clientY / window.innerHeight * 2 + 1 ), camera );
-					controls.enabled = raycaster.intersectObject( panelMesh, false ).length === 0;
+					const hit = mouseHit( e );
+					controls.enabled = ! hit; // don't orbit while using the panel
+					if ( hit ) {
+
+						mouse.active = hit.object;
+						hit.object.userData.set( hit.uv );
+
+					}
 
 				} );
-				window.addEventListener( 'pointerup', () => { controls.enabled = true; } );
+				window.addEventListener( 'pointermove', ( e ) => {
+
+					const hit = mouseHit( e );
+					setHover( 'mouse', hit?.object );
+					if ( mouse.active && hit?.object === mouse.active ) hit.object.userData.set( hit.uv );
+
+				} );
+				window.addEventListener( 'pointerup', () => {
+
+					mouse.active = null;
+					controls.enabled = true;
+
+				} );
 
 				//
 
@@ -231,23 +234,190 @@
 
 			}
 
+			// ---- panel: colour square, shape buttons, width / height sliders ----
+
+			function canvasPlane( w, h, px, py, draw ) {
+
+				const canvas = document.createElement( 'canvas' );
+				canvas.width = px;
+				canvas.height = py;
+				const texture = new THREE.CanvasTexture( canvas );
+				texture.colorSpace = THREE.SRGBColorSpace;
+				const mesh = new THREE.Mesh( new THREE.PlaneGeometry( w, h ), new THREE.MeshBasicMaterial( { map: texture } ) );
+				mesh.userData.draw = () => {
+
+					draw( canvas.getContext( '2d' ), px, py );
+					texture.needsUpdate = true;
+
+				};
+
+				mesh.userData.draw();
+				return mesh;
+
+			}
+
+			function buildPanel() {
+
+				panel = new THREE.Group();
+				const back = new THREE.Mesh( new THREE.PlaneGeometry( 0.3, 0.36 ), new THREE.MeshBasicMaterial( { color: 0x111111 } ) );
+				back.position.z = - 0.002;
+				panel.add( back );
+
+				// top bar filled with the current colour
+				const bar = new THREE.Mesh( new THREE.PlaneGeometry( 0.3, 0.03 ), new THREE.MeshBasicMaterial() );
+				bar.name = 'colourBar';
+				bar.position.y = 0.165;
+				panel.add( bar );
+
+				// colour square: left to right = hue, top to bottom = light to dark
+				const square = canvasPlane( 0.27, 0.15, 64, 32, ( ctx, w, h ) => {
+
+					for ( let x = 0; x < w; x ++ ) for ( let y = 0; y < h; y ++ ) {
+
+						ctx.fillStyle = `hsl(${ x / w * 360 }, 100%, ${ 95 - y / h * 90 }%)`;
+						ctx.fillRect( x, y, 1, 1 );
+
+					}
+
+				} );
+				square.position.y = 0.065;
+				delete square.userData.draw; // static: only the sliders redraw
+				square.userData.set = ( uv ) => {
+
+					brush.hue = uv.x;
+					brush.light = 0.05 + uv.y * 0.9;
+					applyBrush();
+
+				};
+				widgets.push( square );
+				panel.add( square );
+				const marker = new THREE.Mesh( new THREE.RingGeometry( 0.006, 0.01, 24 ), new THREE.MeshBasicMaterial() );
+				marker.name = 'marker';
+				square.add( marker );
+
+				// shape buttons, each showing its outline
+				Object.entries( SHAPES ).forEach( ( [ name, points ], i, all ) => {
+
+					const button = new THREE.Mesh( new THREE.PlaneGeometry( 0.048, 0.048 ), new THREE.MeshBasicMaterial( { color: 0x333333 } ) );
+					button.position.set( ( i - ( all.length - 1 ) / 2 ) * 0.056, - 0.045, 0 );
+					button.userData.shape = name;
+					button.userData.set = () => {
+
+						brush.shape = name;
+						applyBrush();
+
+					};
+					const outline = new THREE.Shape( points.map( ( [ x, y ] ) => new THREE.Vector2( x * 0.013, y * 0.013 ) ) );
+					const icon = new THREE.Mesh( new THREE.ShapeGeometry( outline ), new THREE.MeshBasicMaterial( { side: THREE.DoubleSide } ) );
+					icon.position.z = 0.001;
+					button.add( icon );
+					widgets.push( button );
+					panel.add( button );
+
+				} );
+
+				// sliders with their value written on them
+				[ [ 'width', - 0.1 ], [ 'height', - 0.145 ] ].forEach( ( [ key, y ] ) => {
+
+					const slider = canvasPlane( 0.27, 0.035, 512, 64, ( ctx, w, h ) => {
+
+						const t = ( brush[ key ] - 0.2 ) / 4.8;
+						ctx.fillStyle = '#333';
+						ctx.fillRect( 0, 0, w, h );
+						ctx.fillStyle = '#4a8cff';
+						ctx.fillRect( 0, 0, w * t, h );
+						ctx.fillStyle = '#fff';
+						ctx.font = 'bold 36px sans-serif';
+						ctx.fillText( `${ key } ${ brush[ key ].toFixed( 1 ) }`, 16, 46 );
+
+					} );
+					slider.position.y = y;
+					slider.userData.set = ( uv ) => {
+
+						brush[ key ] = 0.2 + uv.x * 4.8;
+						applyBrush();
+
+					};
+					widgets.push( slider );
+					panel.add( slider );
+
+				} );
+
+			}
+
+			// VR: on the left hand, tilted toward you. Desktop: floating in front of the camera
 			function placePanel( hand ) {
 
+				( hand ?? scene ).add( panel );
 				if ( hand ) {
 
-					hand.add( panel );
-					panel.position.set( 0, 0.12, - 0.05 );
+					panel.position.set( 0, 0.13, - 0.05 );
 					panel.rotation.set( - 0.6, 0, 0 );
-					panel.scale.setScalar( 0.8 );
+					panel.scale.setScalar( 1 );
 
 				} else {
 
-					scene.add( panel );
 					panel.position.set( - 0.5, 1.6, 1.9 );
-					panel.rotation.set( 0, 0.4, 0 );
-					panel.scale.setScalar( 1.4 );
+					panel.rotation.set( 0, 0.35, 0 );
+					panel.scale.setScalar( 1.2 );
 
 				}
+
+			}
+
+			function panelHit( controller ) {
+
+				if ( panel.parent === controller ) return undefined; // the hand holding the panel can't point at it
+				raycaster.setFromXRController( controller );
+				raycaster.far = 1;
+				return raycaster.intersectObjects( widgets, false )[ 0 ];
+
+			}
+
+			// brighten whatever is under each pointer (controller 1, controller 2, mouse)
+			function setHover( who, object ) {
+
+				hovered[ who ] = object;
+				const lit = new Set( Object.values( hovered ) );
+				widgets.forEach( ( w ) => {
+
+					const selected = w.userData.shape === brush.shape;
+					if ( w.userData.shape ) w.material.color.set( selected ? 0x4a8cff : lit.has( w ) ? 0x666666 : 0x333333 );
+					else w.material.color.set( lit.has( w ) ? 0xffffff : 0xbbbbbb );
+
+				} );
+
+			}
+
+			function applyBrush() {
+
+				color.setHSL( brush.hue, 1, brush.light, THREE.SRGBColorSpace );
+				painters.forEach( ( p ) => {
+
+					p.setColor( color );
+					p.setShape( brush.shape );
+					p.setDeform( brush.width, brush.height, 0 );
+
+				} );
+
+				panel.getObjectByName( 'colourBar' ).material.color.copy( color );
+				const marker = panel.getObjectByName( 'marker' );
+				marker.position.set( ( brush.hue - 0.5 ) * 0.27, ( ( brush.light - 0.05 ) / 0.9 - 0.5 ) * 0.15, 0.001 );
+				marker.material.color.set( brush.light > 0.6 ? 0x000000 : 0xffffff );
+				widgets.forEach( ( w ) => w.userData.draw?.() );
+				setHover( 'refresh', null );
+
+				// brush tip preview: the stroke's outline, in its colour, at its width / height (size 1 = 0.01 m radius)
+				pivotMaterial.color.copy( color );
+				const outline = new THREE.Shape( SHAPES[ brush.shape ].map( ( [ x, y ] ) => new THREE.Vector2( x * 0.01 * brush.width, y * 0.01 * brush.height ) ) );
+				const geometry = new THREE.ShapeGeometry( outline );
+				[ controller1, controller2 ].forEach( ( c ) => {
+
+					const pivot = c.getObjectByName( 'pivot' );
+					pivot.geometry.dispose();
+					pivot.geometry = geometry;
+
+				} );
 
 			}
 
@@ -270,6 +440,17 @@
 				const painter = userData.painter;
 
 				const pivot = controller.getObjectByName( 'pivot' );
+
+				// cursor: ray stops at the panel and a dot marks the spot; hovered control lights up
+				const hit = renderer.xr.isPresenting ? panelHit( controller ) : undefined;
+				const ray = controller.getObjectByName( 'ray' );
+				const dot = controller.getObjectByName( 'dot' );
+				ray.visible = panel.parent !== controller;
+				ray.scale.z = hit ? hit.distance : 0.3;
+				dot.visible = !! hit;
+				if ( hit ) dot.position.set( 0, 0, - hit.distance );
+				setHover( controller.id, hit?.object );
+				if ( userData.active && hit?.object === userData.active ) hit.object.userData.set( hit.uv ); // drag
 
 				if ( userData.isSqueezing === true ) {
 
