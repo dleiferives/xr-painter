@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>Strip Painter</title>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+		<style>body { margin: 0; } #info { position: absolute; width: 100%; text-align: center; color: #ddd; }</style>
+	</head>
+	<body>
+
+		<div id="info">
+			this is a drawing game, get drawing!
+		</div>
+
+		<script type="importmap">
+			{
+				"imports": {
+					"three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+					"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+				}
+			}
+		</script>
+
+		<script type="module">
+
+			import * as THREE from 'three';
+			import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+			import { XRButton } from 'three/addons/webxr/XRButton.js';
+
+			let camera, scene, renderer;
+			let controller1, controller2;
+
+			const color = new THREE.Color( 0xff0000 );
+			const raycaster = new THREE.Raycaster();
+			const balls = [];
+			let selected;
+
+			let controls;
+
+			init();
+
+			function init() {
+
+				const container = document.createElement( 'div' );
+				document.body.appendChild( container );
+
+				scene = new THREE.Scene();
+				scene.background = new THREE.Color( 0x222222 );
+
+				camera = new THREE.PerspectiveCamera( 50, window.innerWidth / window.innerHeight, 0.01, 50 );
+				camera.position.set( 0, 1.6, 3 );
+
+				controls = new OrbitControls( camera, container );
+				controls.target.set( 0, 1.6, 0 );
+				controls.update();
+
+				const grid = new THREE.GridHelper( 4, 1, 0x111111, 0x111111 );
+				scene.add( grid );
+
+				scene.add( new THREE.HemisphereLight( 0x888877, 0x777788, 3 ) );
+
+				const light = new THREE.DirectionalLight( 0xffffff, 1.5 );
+				light.position.set( 0, 4, 0 );
+				scene.add( light );
+
+				//
+
+				for ( let i = 0; i < 5; i ++ ) {
+
+					const ball = new THREE.Mesh( new THREE.SphereGeometry( 0.08, 32, 16 ), new THREE.MeshStandardMaterial() );
+					ball.position.set( ( i - 2 ) * 0.3, 0.08, - 0.8 );
+					scene.add( ball );
+					balls.push( ball );
+
+					const painter = new THREE.Mesh( new THREE.BufferGeometry(), new THREE.MeshBasicMaterial( { vertexColors: true, side: THREE.DoubleSide } ) );
+					painter.geometry.setAttribute( 'position', new THREE.BufferAttribute( new Float32Array( 600000 ), 3 ) );
+					painter.geometry.setAttribute( 'color', new THREE.BufferAttribute( new Float32Array( 600000 ), 3 ) );
+					painter.geometry.drawRange.count = 0;
+					painter.frustumCulled = false;
+					ball.add( painter );
+					ball.userData.painter = painter;
+
+				}
+
+				select( balls[ 2 ] );
+
+				const signCanvas = document.createElement( 'canvas' );
+				signCanvas.width = 1024;
+				signCanvas.height = 384;
+				const signContext = signCanvas.getContext( '2d' );
+				signContext.fillStyle = '#111';
+				signContext.fillRect( 0, 0, 1024, 384 );
+				signContext.fillStyle = '#fff';
+				signContext.font = '48px sans-serif';
+				signContext.fillText( 'this is a drawing game, get drawing!', 40, 80 );
+				signContext.fillText( 'trigger to draw', 40, 160 );
+				signContext.fillText( 'grab a ball to move your drawing', 40, 225 );
+				signContext.fillText( 'wheel for colour, grip for size', 40, 290 );
+
+				const signTexture = new THREE.CanvasTexture( signCanvas );
+				signTexture.colorSpace = THREE.SRGBColorSpace;
+				const sign = new THREE.Mesh( new THREE.PlaneGeometry( 1, 0.375 ), new THREE.MeshBasicMaterial( { map: signTexture } ) );
+				sign.position.set( 0, 1.9, - 1.5 );
+				scene.add( sign );
+
+				//
+
+				renderer = new THREE.WebGLRenderer( { antialias: true } );
+				renderer.setPixelRatio( window.devicePixelRatio );
+				renderer.setSize( window.innerWidth, window.innerHeight );
+				renderer.setAnimationLoop( animate );
+				renderer.xr.enabled = true;
+				container.appendChild( renderer.domElement );
+
+				document.body.appendChild( XRButton.createButton( renderer ) );
+
+				// controllers
+
+				function onSelectStart() {
+
+					raycaster.setFromXRController( this );
+					const hit = raycaster.intersectObject( wheel )[ 0 ];
+
+					if ( hit ) {
+
+						const x = hit.uv.x - 0.5;
+						const y = hit.uv.y - 0.5;
+						color.setHSL( Math.atan2( y, x ) / ( Math.PI * 2 ), 1, 1 - Math.hypot( x, y ), THREE.SRGBColorSpace );
+						return;
+
+					}
+
+					const ballHit = raycaster.intersectObjects( balls, false )[ 0 ];
+
+					if ( ballHit ) {
+
+						select( ballHit.object );
+						this.attach( ballHit.object );
+						this.userData.holding = ballHit.object;
+						return;
+
+					}
+
+					this.userData.isSelecting = true;
+
+				}
+
+				function onSelectEnd() {
+
+					if ( this.userData.holding ) scene.attach( this.userData.holding );
+					this.userData.holding = null;
+					this.userData.isSelecting = false;
+
+				}
+
+				function onSqueezeStart() {
+
+					this.userData.isSqueezing = true;
+					this.userData.positionAtSqueezeStart = this.position.y;
+			
+					const pivot = this.getObjectByName( 'pivot' );
+					this.userData.scaleAtSqueezeStart = pivot.scale.x;
+
+				}
+
+				function onSqueezeEnd() {
+
+					this.userData.isSqueezing = false;
+
+				}
+
+				controller1 = renderer.xr.getController( 0 );
+				controller1.addEventListener( 'selectstart', onSelectStart );
+				controller1.addEventListener( 'selectend', onSelectEnd );
+				controller1.addEventListener( 'squeezestart', onSqueezeStart );
+				controller1.addEventListener( 'squeezeend', onSqueezeEnd );
+				scene.add( controller1 );
+
+				controller2 = renderer.xr.getController( 1 );
+				controller2.addEventListener( 'selectstart', onSelectStart );
+				controller2.addEventListener( 'selectend', onSelectEnd );
+				controller2.addEventListener( 'squeezestart', onSqueezeStart );
+				controller2.addEventListener( 'squeezeend', onSqueezeEnd );
+				scene.add( controller2 );
+
+				//
+
+				const pivot = new THREE.Mesh( new THREE.BoxGeometry( 0.05, 0.005, 0.01 ) );
+				pivot.material.color = color;
+				pivot.name = 'pivot';
+				pivot.position.z = - 0.05;
+
+				const group = new THREE.Group();
+				group.add( pivot );
+				group.add( new THREE.Line( new THREE.BufferGeometry().setFromPoints( [ new THREE.Vector3(), new THREE.Vector3( 0, 0, - 0.3 ) ] ) ) );
+
+				controller1.add( group.clone() );
+				controller2.add( group.clone() );
+
+				const canvas = document.createElement( 'canvas' );
+				canvas.width = canvas.height = 128;
+				const context = canvas.getContext( '2d' );
+
+				for ( let x = 0; x < 128; x ++ ) {
+
+					for ( let y = 0; y < 128; y ++ ) {
+
+						const dx = x / 64 - 1;
+						const dy = 1 - y / 64;
+						context.fillStyle = `hsl(${ Math.atan2( dy, dx ) * 180 / Math.PI }, 100%, ${ 100 - Math.hypot( dx, dy ) * 50 }%)`;
+						context.fillRect( x, y, 1, 1 );
+
+					}
+
+				}
+
+				const texture = new THREE.CanvasTexture( canvas );
+				texture.colorSpace = THREE.SRGBColorSpace;
+
+				const wheel = new THREE.Mesh( new THREE.CircleGeometry( 0.06, 32 ), new THREE.MeshBasicMaterial( { map: texture } ) );
+				wheel.position.set( 0, 0.08, - 0.05 );
+				wheel.rotation.x = - 0.6;
+				controller2.add( wheel );
+
+				//
+
+				window.addEventListener( 'resize', onWindowResize );
+
+			}
+
+			function select( ball ) {
+
+				selected = ball;
+				balls.forEach( ( b ) => b.material.emissive.setHex( b === selected ? 0x666600 : 0x000000 ) );
+
+			}
+
+			function onWindowResize() {
+
+				camera.aspect = window.innerWidth / window.innerHeight;
+				camera.updateProjectionMatrix();
+
+				renderer.setSize( window.innerWidth, window.innerHeight );
+
+			}
+
+			//
+
+			function handleController( controller ) {
+
+				controller.updateMatrixWorld( true );
+
+				const userData = controller.userData;
+				const painter = selected.userData.painter;
+
+				const pivot = controller.getObjectByName( 'pivot' );
+
+				if ( userData.isSqueezing === true ) {
+
+					const delta = ( controller.position.y - userData.positionAtSqueezeStart ) * 5;
+					const scale = Math.max( 0.1, userData.scaleAtSqueezeStart + delta );
+
+					pivot.scale.setScalar( scale );
+
+				}
+
+				const left = new THREE.Vector3( - 0.025, 0, 0 ).applyMatrix4( pivot.matrixWorld );
+				const right = new THREE.Vector3( 0.025, 0, 0 ).applyMatrix4( pivot.matrixWorld );
+
+				if ( userData.isSelecting === true ) {
+
+					const geometry = painter.geometry;
+					const start = geometry.drawRange.count;
+
+					for ( const point of [ userData.left, userData.right, left, userData.right, right, left ] ) {
+
+						selected.worldToLocal( point.clone() ).toArray( geometry.attributes.position.array, geometry.drawRange.count * 3 );
+						color.toArray( geometry.attributes.color.array, geometry.drawRange.count * 3 );
+						geometry.drawRange.count ++;
+
+					}
+
+					geometry.attributes.position.addUpdateRange( start * 3, 18 );
+					geometry.attributes.position.needsUpdate = true;
+					geometry.attributes.color.addUpdateRange( start * 3, 18 );
+					geometry.attributes.color.needsUpdate = true;
+
+				}
+
+				userData.left = left;
+				userData.right = right;
+
+			}
+
+			function animate() {
+
+				handleController( controller1 );
+				handleController( controller2 );
+
+				renderer.render( scene, camera );
+
+			}
+
+		</script>
+	</body>
+</html>
